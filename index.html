@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Watercolor Aura Background</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body, html { width: 100%; height: 100%; overflow: hidden; background-color: #F9F8FC; }
+
+    /* Fine art paper grain texture */
+    .paper-grain {
+      position: fixed;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.045'/%3E%3C/svg%3E");
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    /* Heavy blur to turn blobs into soft watercolor pools */
+    .blur-overlay {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      backdrop-filter: blur(140px);
+      -webkit-backdrop-filter: blur(140px);
+      background-color: rgba(249, 248, 252, 0.4);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    #fluid-canvas {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      z-index: 1;
+    }
+
+    /* Palette switcher — minimal, unobtrusive */
+    .palette-switcher {
+      position: fixed;
+      bottom: 1.5rem;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: flex;
+      gap: 0.5rem;
+      background: rgba(255,255,255,0.6);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(0,0,0,0.07);
+      border-radius: 999px;
+      padding: 0.4rem 0.6rem;
+    }
+
+    .swatch {
+      width: 1.1rem;
+      height: 1.1rem;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .swatch:hover { transform: scale(1.2); }
+    .swatch.active { border-color: rgba(0,0,0,0.25); }
+
+    #swatch-twilight  { background: linear-gradient(135deg, #c4b5fd, #bfdbfe); }
+    #swatch-rose      { background: linear-gradient(135deg, #fecdd3, #fde68a); }
+    #swatch-sage      { background: linear-gradient(135deg, #bbf7d0, #d1d5db); }
+    #swatch-champagne { background: linear-gradient(135deg, #fde68a, #fecaca); }
+  </style>
+</head>
+<body>
+
+  <div class="paper-grain"></div>
+  <canvas id="fluid-canvas"></canvas>
+  <div class="blur-overlay" id="blur-filter"></div>
+
+  <!-- Minimal palette dots -->
+  <div class="palette-switcher">
+    <div class="swatch active" id="swatch-twilight"  title="Twilight Lilac"  onclick="setPalette('twilight')"></div>
+    <div class="swatch"        id="swatch-rose"      title="Rose Quartz"     onclick="setPalette('rose')"></div>
+    <div class="swatch"        id="swatch-sage"      title="Desert Sage"     onclick="setPalette('sage')"></div>
+    <div class="swatch"        id="swatch-champagne" title="Champagne"       onclick="setPalette('champagne')"></div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('fluid-canvas');
+    const ctx    = canvas.getContext('2d');
+
+    const PALETTES = {
+      twilight: {
+        bg: '#F9F8FC',
+        colors: [
+          'rgba(238, 232, 255, 0.8)',
+          'rgba(224, 231, 255, 0.75)',
+          'rgba(253, 224, 224, 0.55)',
+          'rgba(245, 245, 244, 0.8)'
+        ]
+      },
+      rose: {
+        bg: '#FAF8F5',
+        colors: [
+          'rgba(253, 224, 224, 0.75)',
+          'rgba(254, 215, 226, 0.7)',
+          'rgba(254, 243, 199, 0.6)',
+          'rgba(245, 243, 255, 0.65)'
+        ]
+      },
+      sage: {
+        bg: '#F5F5F0',
+        colors: [
+          'rgba(220, 235, 219, 0.7)',
+          'rgba(209, 213, 219, 0.65)',
+          'rgba(244, 244, 245, 0.8)',
+          'rgba(254, 243, 199, 0.55)'
+        ]
+      },
+      champagne: {
+        bg: '#FDFBF7',
+        colors: [
+          'rgba(254, 243, 199, 0.85)',
+          'rgba(253, 230, 138, 0.5)',
+          'rgba(245, 239, 230, 0.9)',
+          'rgba(254, 226, 226, 0.6)'
+        ]
+      }
+    };
+
+    let currentPalette = 'twilight';
+    let speedMultiplier = 0.15;
+    let mouse = { x: null, y: null, tx: null, ty: null };
+    let blobs = [];
+    let activeRipples = [];
+    let width = 0, height = 0;
+
+    /* ---- Interactive paint bloom ---- */
+    class InteractiveBlob {
+      constructor(x, y, color) {
+        this.x = x; this.y = y; this.color = color;
+        this.radius = 5;
+        const minDim = Math.min(window.innerWidth, window.innerHeight);
+        this.maxRadius = minDim * (0.16 + Math.random() * 0.14);
+        this.opacity = 0.65;
+        this.growthSpeed = 0.015 + Math.random() * 0.012;
+        this.vx = (Math.random() - 0.5) * 0.35;
+        this.vy = (Math.random() - 0.5) * 0.35;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.radius += (this.maxRadius - this.radius) * this.growthSpeed;
+        this.opacity -= 0.0025;
+      }
+      draw() {
+        if (this.opacity <= 0) return;
+        const m = this.color.match(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+        const colorStr = m ? `rgba(${m[1]},${m[2]},${m[3]},${this.opacity})` : this.color;
+        const fadeStr  = m ? `rgba(${m[1]},${m[2]},${m[3]},0)` : 'rgba(255,255,255,0)';
+        const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.radius);
+        g.addColorStop(0, colorStr);
+        g.addColorStop(0.4, colorStr);
+        g.addColorStop(1, fadeStr);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    /* ---- Ambient floating blob ---- */
+    class OrganicBlob {
+      constructor(index, color) {
+        this.index = index; this.color = color;
+        this.reset();
+      }
+      reset() {
+        const angle = (this.index / 4) * Math.PI * 2;
+        this.baseX = width * 0.5 + Math.cos(angle) * (width * 0.18);
+        this.baseY = height * 0.5 + Math.sin(angle) * (height * 0.18);
+        this.x = this.baseX; this.y = this.baseY;
+        const minDim = Math.min(width, height);
+        this.radius = minDim * (0.32 + Math.random() * 0.12);
+        this.baseRadius = this.radius;
+        this.angleX = Math.random() * Math.PI * 2;
+        this.angleY = Math.random() * Math.PI * 2;
+        this.angleRadius = Math.random() * Math.PI * 2;
+        this.speedX = (0.001 + Math.random() * 0.0015) * speedMultiplier;
+        this.speedY = (0.001 + Math.random() * 0.0015) * speedMultiplier;
+        this.speedRadius = (0.002 + Math.random() * 0.002) * speedMultiplier;
+        this.rangeX = width * 0.15;
+        this.rangeY = height * 0.15;
+      }
+      update() {
+        this.angleX += this.speedX;
+        this.angleY += this.speedY;
+        this.angleRadius += this.speedRadius;
+        const targetX = this.baseX + Math.sin(this.angleX) * this.rangeX;
+        const targetY = this.baseY + Math.cos(this.angleY) * this.rangeY;
+        this.radius = this.baseRadius + Math.sin(this.angleRadius) * (this.baseRadius * 0.18);
+        this.x += (targetX - this.x) * 0.05;
+        this.y += (targetY - this.y) * 0.05;
+        if (mouse.x !== null) {
+          const dx = this.x - mouse.x, dy = this.y - mouse.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          const ir = Math.max(width, height) * 0.35;
+          if (dist < ir) {
+            const f = (ir - dist) / ir;
+            this.x += ((dx / dist) * f * 70 - (this.x - targetX)) * 0.03;
+            this.y += ((dy / dist) * f * 70 - (this.y - targetY)) * 0.03;
+          }
+        }
+      }
+      draw() {
+        const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.radius);
+        g.addColorStop(0, this.color);
+        g.addColorStop(0.5, this.color.replace('0.7','0.3').replace('0.8','0.35'));
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function init() {
+      const dpr = window.devicePixelRatio || 1;
+      width = window.innerWidth; height = window.innerHeight;
+      canvas.width = width * dpr; canvas.height = height * dpr;
+      ctx.scale(dpr, dpr);
+      const palette = PALETTES[currentPalette];
+      blobs = palette.colors.map((c, i) => new OrganicBlob(i, c));
+    }
+
+    window.addEventListener('resize', init);
+
+    function animate() {
+      const palette = PALETTES[currentPalette];
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(0, 0, width, height);
+      blobs.forEach(b => { b.update(); b.draw(); });
+      for (let i = activeRipples.length - 1; i >= 0; i--) {
+        activeRipples[i].update(); activeRipples[i].draw();
+        if (activeRipples[i].opacity <= 0) activeRipples.splice(i, 1);
+      }
+      if (mouse.tx !== null) {
+        if (mouse.x === null) { mouse.x = mouse.tx; mouse.y = mouse.ty; }
+        else { mouse.x += (mouse.tx - mouse.x) * 0.08; mouse.y += (mouse.ty - mouse.y) * 0.08; }
+      }
+      requestAnimationFrame(animate);
+    }
+
+    function spawnRipple(x, y) {
+      const colors = PALETTES[currentPalette].colors;
+      activeRipples.push(new InteractiveBlob(x, y, colors[Math.floor(Math.random() * colors.length)]));
+    }
+
+    let isDrawing = false;
+    window.addEventListener('mousedown', e => {
+      if (e.target.closest('.palette-switcher')) return;
+      isDrawing = true; spawnRipple(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', e => {
+      mouse.tx = e.clientX; mouse.ty = e.clientY;
+      if (isDrawing && Math.random() < 0.35) spawnRipple(e.clientX, e.clientY);
+    });
+    window.addEventListener('mouseup', () => { isDrawing = false; });
+    window.addEventListener('mouseleave', () => {
+      isDrawing = false; mouse.tx = mouse.ty = mouse.x = mouse.y = null;
+    });
+    window.addEventListener('touchstart', e => {
+      if (e.target.closest('.palette-switcher')) return;
+      isDrawing = true;
+      if (e.touches.length) spawnRipple(e.touches[0].clientX, e.touches[0].clientY);
+    });
+    window.addEventListener('touchmove', e => {
+      if (!e.touches.length) return;
+      mouse.tx = e.touches[0].clientX; mouse.ty = e.touches[0].clientY;
+      if (isDrawing && Math.random() < 0.35) spawnRipple(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    window.addEventListener('touchend', () => {
+      isDrawing = false; mouse.tx = mouse.ty = mouse.x = mouse.y = null;
+    });
+
+    window.setPalette = function(key) {
+      currentPalette = key;
+      const palette = PALETTES[key];
+      document.body.style.backgroundColor = palette.bg;
+      document.getElementById('blur-filter').style.backgroundColor = palette.bg + '73';
+      blobs.forEach((b, i) => { if (palette.colors[i]) b.color = palette.colors[i]; });
+      document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+      const active = document.getElementById(`swatch-${key}`);
+      if (active) active.classList.add('active');
+    };
+
+    init(); animate();
+  </script>
+</body>
+</html>
